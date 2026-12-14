@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -21,14 +22,17 @@ public static class GuidPatternFixer
     {
         if (!(await directoryUtil.Exists(srcRoot, cancellationToken))) return;
         List<string> paths = await directoryUtil.GetFilesByExtension(srcRoot, "cs", true, cancellationToken);
+        var rewriter = new PatternRewriter();
         foreach (string path in paths)
         {
             string text = await fileUtil.Read(path, log: false, cancellationToken);
-            SyntaxTree tree = CSharpSyntaxTree.ParseText(text);
+            if (!text.Contains("Guid", StringComparison.Ordinal) || !text.Contains("List", StringComparison.Ordinal))
+                continue;
+
+            SyntaxTree tree = CSharpSyntaxTree.ParseText(text, cancellationToken: cancellationToken);
             SyntaxNode root = await tree.GetRootAsync(cancellationToken);
-            var rewriter = new PatternRewriter();
-            SyntaxNode newRoot = rewriter.Visit(root);
-            if (newRoot != null && !newRoot.IsEquivalentTo(root))
+            SyntaxNode? newRoot = rewriter.Visit(root);
+            if (newRoot != null && !ReferenceEquals(newRoot, root) && !newRoot.IsEquivalentTo(root))
                 await fileUtil.Write(path, newRoot.ToFullString(), log: false, cancellationToken);
         }
     }
