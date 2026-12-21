@@ -37,16 +37,18 @@ public static class GuidPatternFixer
         }
     }
 
-    private class PatternRewriter : CSharpSyntaxRewriter
+    private sealed class PatternRewriter : CSharpSyntaxRewriter
     {
+        private static readonly TypeSyntax _nullableGuidList = SyntaxFactory.ParseTypeName("List<Guid?>");
+
         public override SyntaxNode VisitIsPatternExpression(IsPatternExpressionSyntax node)
         {
             // match:  expr is List<Guid> varName
             if (node.Pattern is DeclarationPatternSyntax dp && dp.Type is GenericNameSyntax gns && gns.Identifier.Text == "List" &&
-                gns.TypeArgumentList.Arguments.Count == 1 && gns.TypeArgumentList.Arguments[0].ToString() == "Guid")
+                gns.TypeArgumentList.Arguments.Count == 1 && gns.TypeArgumentList.Arguments[0] is IdentifierNameSyntax { Identifier.Text: "Guid" })
             {
                 // replace with List<Guid?>
-                TypeSyntax newType = SyntaxFactory.ParseTypeName("List<Guid?>").WithTriviaFrom(gns);
+                TypeSyntax newType = _nullableGuidList.WithTriviaFrom(gns);
                 DeclarationPatternSyntax newDp = dp.WithType(newType);
                 return node.WithPattern(newDp);
             }

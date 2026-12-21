@@ -14,6 +14,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -23,6 +24,11 @@ namespace Soenneker.Runners.Telnyx.OpenApiClient.Utils;
 ///<inheritdoc cref="IFileOperationsUtil"/>
 public sealed class FileOperationsUtil : IFileOperationsUtil
 {
+    private static readonly Action<ILogger, string, Exception?> _fileDeleted =
+        LoggerMessage.Define<string>(LogLevel.Information, default, "Deleted file: {FilePath}");
+    private static readonly Action<ILogger, string, Exception?> _directoryDeleted =
+        LoggerMessage.Define<string>(LogLevel.Information, default, "Deleted empty directory: {DirectoryPath}");
+
     private readonly ILogger<FileOperationsUtil> _logger;
     private readonly IGitUtil _gitUtil;
     private readonly IDotnetUtil _dotnetUtil;
@@ -61,10 +67,7 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
 
         await _openApiFixer.Fix(filePath, fixedFilePath, cancellationToken).NoSync();
 
-        JsonNode schema = JsonNode.Parse(await _fileUtil.Read(fixedFilePath, log: false, cancellationToken))
-            ?? throw new InvalidOperationException("The fixed Telnyx OpenAPI document is empty.");
-        NumberHealthMetricsSchemaFixer.Fix(schema);
-        await _fileUtil.Write(fixedFilePath, schema.ToJsonString(), log: false, cancellationToken);
+        await FixSchema(fixedFilePath, cancellationToken);
 
         string srcDirectory = Path.Combine(gitDirectory, "src", Constants.Library);
 
@@ -73,17 +76,13 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
         await _kiotaUtil.EnsureInstalled(cancellationToken);
 
         await _kiotaUtil.Generate(fixedFilePath, "TelnyxOpenApiClient", Constants.Library, gitDirectory, cancellationToken).NoSync();
-        await _openApiFixer.SanitizeGeneratedEnumMembers(Path.Combine(gitDirectory, "src", Constants.Library), cancellationToken).NoSync();
+        await _openApiFixer.SanitizeGeneratedEnumMembers(srcDirectory, cancellationToken).NoSync();
 
         // await FixLoopcountNamespaces(srcDirectory, cancellationToken).NoSync();
 
-        string projFilePath = Path.Combine(gitDirectory, "src", Constants.Library, $"{Constants.Library}.csproj");
-
-        await _dotnetUtil.Restore(projFilePath, cancellationToken: cancellationToken);
-
         await GuidPatternFixer.FixDirectoryAsync(srcDirectory, _directoryUtil, _fileUtil, cancellationToken).NoSync();
 
-        await BuildAndPush(gitDirectory, cancellationToken).NoSync();
+        await BuildAndPush(gitDirectory, srcDirectory, cancellationToken).NoSync();
     }
 
     // Needed because of bug in Kiota
@@ -148,7 +147,7 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
                     {
                         await _fileUtil.Delete(file, ignoreMissing: true, log: log, cancellationToken).NoSync();
                         if (log)
-                            _logger.LogInformation("Deleted file: {FilePath}", file);
+                            _fileDeleted(_logger, file, null);
                     }
                     catch (Exception ex)
                     {
@@ -170,7 +169,7 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
                     {
                         await _directoryUtil.Delete(dir, cancellationToken);
                         if (log)
-                            _logger.LogInformation("Deleted empty directory: {DirectoryPath}", dir);
+                            _directoryDeleted(_logger, dir, null);
                     }
                 }
                 catch (Exception ex)
@@ -185,13 +184,32 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
         }
     }
 
-    private async ValueTask BuildAndPush(string gitDirectory, CancellationToken cancellationToken)
+    private async ValueTask FixSchema(string path, CancellationToken cancellationToken)
     {
-        string projFilePath = Path.Combine(gitDirectory, "src", Constants.Library, $"{Constants.Library}.csproj");
+        JsonNode? schema;
+        await using (FileStream input = _fileUtil.OpenRead(path, log: false))
+        {
+            int first = input.ReadByte();
+            input.Position = 0;
+            schema = first is 0xff or 0xfe or 0
+                ? JsonNode.Parse(await _fileUtil.Read(path, log: false, cancellationToken))
+                : await JsonNode.ParseAsync(input, cancellationToken: cancellationToken);
+        }
 
-        await _dotnetUtil.Restore(projFilePath, cancellationToken: cancellationToken);
+        if (schema is null)
+            throw new InvalidOperationException("The fixed Telnyx OpenAPI document is empty.");
 
-        bool successful = await _dotnetUtil.Build(projFilePath, true, "Release", false, cancellationToken: cancellationToken);
+        NumberHealthMetricsSchemaFixer.Fix(schema);
+        await _fileUtil.WriteAtomically(path,
+            (stream, token) => new ValueTask(JsonSerializer.SerializeAsync(stream, schema, SpecificationJsonContext.Default.JsonNode, token)),
+            log: false, cancellationToken: cancellationToken);
+    }
+
+    private async ValueTask BuildAndPush(string gitDirectory, string srcDirectory, CancellationToken cancellationToken)
+    {
+        string projFilePath = Path.Combine(srcDirectory, Constants.Library + ".csproj");
+
+        bool successful = await _dotnetUtil.Build(projFilePath, true, "Release", restore: true, cancellationToken: cancellationToken);
 
         if (!successful)
         {
