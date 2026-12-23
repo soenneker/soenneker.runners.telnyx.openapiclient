@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Serilog;
 using Soenneker.Enums.DeployEnvironment;
@@ -14,8 +13,6 @@ namespace Soenneker.Runners.Telnyx.OpenApiClient;
 /// </summary>
 public class Program
 {
-    private static string? _environment;
-
     private static CancellationTokenSource? _cts;
 
     /// <summary>
@@ -25,11 +22,6 @@ public class Program
     /// <returns>A task that represents the asynchronous operation.</returns>
     public static async Task Main(string[] args)
     {
-        _environment = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT");
-
-        if (string.IsNullOrWhiteSpace(_environment))
-            throw new Exception("ASPNETCORE_ENVIRONMENT is not set");
-
         // Declare CancellationTokenSource in a broader scope
         _cts = new CancellationTokenSource(); // Use 'using' to ensure proper disposal
         Console.CancelKeyPress += OnCancelKeyPress;
@@ -57,17 +49,16 @@ public class Program
     /// </summary>
     public static IHostBuilder CreateHostBuilder(string[] args)
     {
-        DeployEnvironment envEnum = DeployEnvironment.FromName(_environment);
+        string? environment = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT");
+
+        if (string.IsNullOrWhiteSpace(environment))
+            throw new InvalidOperationException("ASPNETCORE_ENVIRONMENT is not set");
+
+        DeployEnvironment envEnum = DeployEnvironment.FromName(environment);
 
         LoggerConfigurationExtension.BuildBootstrapLoggerAndSetGloballySync(envEnum);
 
         IHostBuilder? host = Host.CreateDefaultBuilder(args)
-            .ConfigureAppConfiguration((hostingContext, builder) =>
-            {
-                builder.SetBasePath(hostingContext.HostingEnvironment.ContentRootPath);
-
-                builder.Build();
-            })
             .UseSerilog()
             .ConfigureServices((_, services) => { Startup.ConfigureServices(services); });
 
