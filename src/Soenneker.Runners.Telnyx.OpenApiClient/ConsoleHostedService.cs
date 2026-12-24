@@ -36,7 +36,7 @@ public class ConsoleHostedService : IHostedService
     {
         _appLifetime.ApplicationStarted.Register(() =>
         {
-            _ = Task.Run(() => RunAsync(cancellationToken), CancellationToken.None);
+            _ = RunAsync(cancellationToken);
         });
 
         return Task.CompletedTask;
@@ -44,6 +44,9 @@ public class ConsoleHostedService : IHostedService
 
     private async Task RunAsync(CancellationToken cancellationToken)
     {
+        // Yield off the host's startup callback without wrapping the asynchronous work in Task.Run.
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+
         _logger.LogInformation("Running console hosted service ...");
 
         try
